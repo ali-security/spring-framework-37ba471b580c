@@ -17,17 +17,27 @@
 package org.springframework.web.servlet.function;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.web.servlet.handler.PathPatternsTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author Arjen Poutsma
@@ -68,6 +78,65 @@ class PathResourceLookupFunctionTests {
 
 		Optional<Resource> result = function.apply(request);
 		assertThat(result.isPresent()).isFalse();
+	}
+
+	@Test
+	void encodedPathTraversal() throws Exception {
+		// Use a location that must never be consulted: i.e. we're only testing upfront validations...
+		Resource location = mock(Resource.class);
+		given(location.createRelative(any())).willThrow(new AssertionError("Resource should not be resolved"));
+
+		// Singly encoded
+		testEncodedPathTraversal(location, "/resources/%2E%2E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%2E%2E%2Ftestsecret/secret.txt");
+
+		// Doubly encoded
+		testEncodedPathTraversal(location, "/resources/%252E%252E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%252E%252E%252Ftestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%252F%252F%252E%252E%252F%252F%252E%252E/testsecret/secret.txt");
+
+		// "../" that StringUtils#cleanPath folds back under the location (CVE-2024-38819)
+		testEncodedPathTraversal(location, "/resources/link/../testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%2E%2E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%2E%2E%2Ftestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%252E%252E/testsecret/secret.txt");
+	}
+
+	@Test
+	void symbolicLinkPathTraversal(@TempDir Path tempDir) throws Exception {
+		Path locationDir = Files.createDirectory(tempDir.resolve("static"));
+		Path outsideDir = Files.createDirectory(tempDir.resolve("outside"));
+		Path linkTarget = Files.createDirectory(outsideDir.resolve("target"));
+		Files.write(linkTarget.resolve("inside.txt"), "inside".getBytes(StandardCharsets.UTF_8));
+		Files.write(outsideDir.resolve("secret.txt"), "secret".getBytes(StandardCharsets.UTF_8));
+		try {
+			Files.createSymbolicLink(locationDir.resolve("link"), linkTarget);
+		}
+		catch (IOException | UnsupportedOperationException ex) {
+			assumeTrue(false, "Symbolic links not supported: " + ex);
+		}
+		Resource location = new FileSystemResource(locationDir.toString() + "/");
+
+		// The file system resolves "link/.." to the parent of the link target, outside the location
+		assertThat(location.createRelative("link/../secret.txt").isReadable()).isTrue();
+
+		// Resources behind the symbolic link are still served
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+		assertThat(function.apply(initRequest("GET", "/resources/link/inside.txt"))).isPresent();
+
+		// CVE-2024-38819: traversal through the symbolic link must not reach outside/secret.txt
+		testEncodedPathTraversal(location, "/resources/link/%2E%2E/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%2e%2e/secret.txt");
+		testEncodedPathTraversal(location, "/resources/link/%2E%2E%2Fsecret.txt");
+		testEncodedPathTraversal(location, "/resources/link/..%2Fsecret.txt");
+		testEncodedPathTraversal(location, "/resources/link/../secret.txt");
+	}
+
+	private void testEncodedPathTraversal(Resource location, String requestPath) {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+		ServerRequest request = initRequest("GET", requestPath);
+
+		assertThat(function.apply(request)).isNotPresent();
 	}
 
 	@Test

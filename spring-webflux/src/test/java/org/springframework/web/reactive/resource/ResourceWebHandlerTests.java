@@ -320,6 +320,19 @@ public class ResourceWebHandlerTests {
 		testInvalidPath("/%2E%2E/testsecret/secret.txt", handler);
 		testInvalidPath("/%2E%2E/testsecret/secret.txt", handler);
 		testInvalidPath("%2F%2F%2E%2E%2F%2F%2E%2E" + secretPath, handler);
+
+		// gh-33195: doubly encoded path traversal
+		testInvalidPath("%252E%252E/testsecret/secret.txt", handler);
+		testInvalidPath("/%252E%252E/testsecret/secret.txt", handler);
+		testInvalidPath("%252E%252E%252Ftestsecret/secret.txt", handler);
+		testInvalidPath("%252F%252F%252E%252E%252F%252F%252E%252E" + secretPath, handler);
+
+		// CVE-2024-38819: "../" that StringUtils#cleanPath folds back under the location
+		// but that may escape it on the file system, e.g. through a symbolic link
+		testInvalidPath("test/../testsecret/secret.txt", handler);
+		testInvalidPath("test/%2E%2E/testsecret/secret.txt", handler);
+		testInvalidPath("test/%2E%2E%2Ftestsecret/secret.txt", handler);
+		testInvalidPath("test/%252E%252E/testsecret/secret.txt", handler);
 	}
 
 	private void testInvalidPath(String requestPath, ResourceWebHandler handler) {
